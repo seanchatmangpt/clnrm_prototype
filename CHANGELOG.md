@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `DeterministicPortAllocator::allocate_port` now refuses u16 port-range exhaustion with a typed error — `CleanroomError::deterministic_error("Port range exhausted (u16 overflow)")` — instead of panicking in debug builds or wrapping the counter into the privileged port range in release; the allocation counter was widened to u32 (3d1ce14).
+- Dev-dependency floors raised so the lockfile cannot be silently downgraded: proptest 1.11, insta 1.48, assert_cmd 2.2, predicates 3.1.4, mockito 1.7.2 (3d1ce14).
+
 ## [0.2.0] - 2025-10-14
 
 ### Added
