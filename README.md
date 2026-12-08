@@ -1,474 +1,175 @@
-# Cleanroom Testing Framework
+# clnrm_prototype
 
-**Production-ready hermetic testing framework with world-class test practices and 100-1000x performance improvements.**
+`clnrm_prototype` is the home of the `clnrm` crate (version 0.2.0), described in `Cargo.toml` as a
+"Deterministic, hermetic execution environment for testing and validation". The crate header in `src/lib.rs`
+calls it the Cleanroom Testing Framework: a Rust library plus a `cleanroom` CLI that run commands and tests in
+isolated environments with security policies, deterministic execution, container backends, and observability.
+It is MIT licensed (`LICENSE`; `Cargo.toml` `[package]`). The `repository` field in `Cargo.toml` still points at
+`https://github.com/sac/ggen`; this checkout's remote is `https://github.com/seanchatmangpt/clnrm_prototype`.
 
-> **Package Name:** `clnrm` (use `use clnrm::*;` in your code)  
-> **Binary Name:** `cleanroom`  
-> **Version:** 0.2.0  
-> **Status:** Production-ready with comprehensive test suite
+## What is in the tree
 
-## 🚀 Quick Start (80% of users only need this)
+- Library crate `clnrm`, whose public modules are declared in `src/lib.rs`: `cleanroom`, `scenario`, `policy`,
+  `backend`, `builder`, `containers`, `services` (behind the `services` feature), `observability`, `otel`,
+  `coverage`, `snapshots`, `attest`, `lifecycle`, `runtime`, `determinism`, `limits`, `ids`, and `test_utils`.
+- Three binaries declared in `Cargo.toml`: `cleanroom` (`src/bin/cleanroom.rs`), `bench` (`src/bin/bench.rs`),
+  and `micro_cli` (`src/bin/micro_cli.rs`).
+- Cargo features from `Cargo.toml` `[features]`: `coverage`, `signing`, `services`, `advanced_benchmarks`.
+- Criterion benchmarks under `benches/`; `production_benchmarks` and `dev_deps_contract` use `harness = false`.
+- The test suite under `tests/`, example programs under `examples/`, and documentation under `docs/`.
+- `bin/validate-crate`, a shell script that mimics the publish checks without publishing (`bin/README.md`).
 
-### 1. Install Prerequisites (2 minutes)
+## Prerequisites
+
+- A Rust toolchain; the getting-started tutorial asks for 1.70+ (`docs/guides/getting-started-tutorial.md`).
+- Docker, for the testcontainers-backed paths (`Cargo.toml` depends on `testcontainers` 0.25 and
+  `testcontainers-modules` 0.13; `Makefile.toml` sets `[env.TESTCONTAINERS]`).
+- The `cargo-make` tool, only if you want the task aliases defined in `Makefile.toml`.
+
+## Build and run
+
 ```bash
-# Rust toolchain
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-
-# Docker (for containers)
-# https://docs.docker.com/get-docker/
+$ git clone https://github.com/seanchatmangpt/clnrm_prototype.git
+$ cd clnrm_prototype
+$ cargo build --all-features
+$ cargo run --bin cleanroom -- --help
+$ cargo run --bin cleanroom -- run echo "hello world"
+$ cargo run --bin cleanroom -- --output json run python3 --version
 ```
 
-### 2. Get Started (5 minutes)
-```bash
-# Clone and build
-git clone https://github.com/sac/ggen.git && cd ggen/cleanroom
-cargo build
+The CLI subcommands declared in `src/bin/cleanroom.rs` are `run`, `env`, `swarm`, `bench`, and `version`, with
+global `--output {text,json,quiet}` and `--verbose` flags. `docs/CLI_COMMAND_TREE.md` and
+`docs/CLI_ARCHITECTURE.md` describe the intended command tree.
 
-# Run optimized test suite (<30 seconds)
-cargo test
+## Library usage
 
-# Run with Docker (requires Docker daemon)
-cargo test --test integration -- --ignored
-```
-
-### 3. Basic Usage (80% of use cases)
 ```rust
-use clnrm::{run, run_with_policy, Policy, SecurityLevel, Assert};
+use clnrm::{run, run_with_policy, Assert, Policy, SecurityLevel};
 
-// Simple execution - 80% of use cases
+// One-shot execution (src/lib.rs, `run`)
 let result = run(["echo", "hello world"])?;
 result.assert_success();
 assert_eq!(result.stdout.trim(), "hello world");
 
-// Policy-based execution - 80% of advanced use cases
-let policy = Policy::with_security_level(SecurityLevel::Standard);
+// Policy-based execution (src/lib.rs, `run_with_policy`)
+let policy = Policy::with_security_level(SecurityLevel::High);
 let result = run_with_policy(["python3", "--version"], &policy)?;
 result.assert_success();
 ```
 
-### 4. Environment Setup (80% of advanced use cases)
 ```rust
-use clnrm::{CleanroomEnvironment, CleanroomConfig};
+use clnrm::{scenario, CleanroomConfig, CleanroomEnvironment};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Create environment - 80% of users only need this
-    let config = CleanroomConfig::default();
-    let environment = CleanroomEnvironment::new(config).await?;
-
-    // Execute test - 80% of users only need this
-    let result = environment.execute_test("echo 'test'").await?;
-    result.assert_success();
-
-    Ok(())
-}
-```
-
-### 5. Container Usage (80% of container use cases)
-```rust
-use clnrm::{CleanroomEnvironment, PostgresContainer};
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = CleanroomConfig::default();
-    let environment = CleanroomEnvironment::new(config).await?;
-
-    // Singleton container pattern - 80% performance improvement
-    let postgres = environment
-        .get_or_create_container("postgres", || {
-            PostgresContainer::new("testdb", "testuser", "testpass")
-        })
+    let mut environment = CleanroomEnvironment::new(CleanroomConfig::default()).await?;
+    let outcome = environment
+        .execute_test("integration_test", || Ok::<String, clnrm::Error>("done".to_string()))
         .await?;
-
-    postgres.wait_for_ready().await?;
+    println!("{outcome}");
+    environment.cleanup().await?;
     Ok(())
+}
+
+fn multi_step() -> clnrm::Result<clnrm::RunResult> {
+    scenario("two steps")
+        .step("first", ["echo", "one"])
+        .step("second", ["echo", "two"])
+        .run()
 }
 ```
 
-## 🎯 Key Features
+`SecurityLevel` (`src/policy.rs`) has the variants `Low`, `Medium`, `High`, `Maximum`, and `Standard`.
+`Policy::locked()` and `Policy::standard()` are constructors, and `Policy::validate()` checks a policy at runtime.
+`RunResult` (`src/scenario.rs`) exposes `exit_code`, `stdout`, `stderr`, `duration_ms`, and `backend`; the `Assert`
+trait (`src/assertions.rs`) adds `assert_success` and `assert_stdout_contains`. `src/prelude.rs` re-exports the
+common items (`run`, `Scenario`, `Assert`, `Policy`, `Backend`, and the service types). The service helpers
+`Postgres` and `Redis` in `src/services/` are compiled only with the `services` feature.
 
-### 🚀 **World-Class Test Performance**
-- **100-1000x faster** test execution through comprehensive mocking
-- **<30 second** total test suite execution time
-- **<100ms** individual test execution time
-- **Deterministic** results with no flaky tests
+Mock time (`src/test_utils/mock_time.rs`, re-exported from `src/lib.rs`):
 
-### 🔒 **Hermetic Execution**
-- Complete isolation from host system
-- Filesystem, network, and process isolation
-- Deterministic execution with seeded randomness
-- Comprehensive security policies
+```rust
+use clnrm::{conditional_sleep, MockTime};
+use std::time::Duration;
 
-### 🛡️ **Security & Compliance**
-- Multiple security levels (Permissive, Standard, Strict, Locked)
-- Network and filesystem isolation
-- Resource limits and monitoring
-- Audit logging and compliance validation
+let clock = MockTime::new();
+clock.advance(Duration::from_secs(10));
+conditional_sleep(Duration::from_secs(10)).await; // instant in test mode
+```
 
-### 📊 **Advanced Observability**
-- Built-in metrics collection and monitoring
-- Distributed tracing with OpenTelemetry support
-- Structured logging with multiple exporters
-- Performance analytics and reporting
+## Tests
 
-### 🧪 **Comprehensive Test Infrastructure**
-- **Test Fixtures**: Preset configurations and builders
-- **Mock Time System**: Deterministic time-dependent testing
-- **Conditional Sleep**: Instant completion in test mode
-- **Enhanced Assertions**: Better error messages and validation
+The suite is organised as described in the module docs of `tests/mod.rs`:
 
-## 📚 Documentation
-
-### Essential Documentation (80% of reading)
-1. **[Test Best Practices](docs/TEST_BEST_PRACTICES.md)** - Comprehensive test writing guide
-2. **[Test Quality Assurance](docs/TEST_QUALITY_ASSURANCE.md)** - Quality standards and processes
-3. **[Core Team Test Practices](docs/CORE_TEAM_TEST_PRACTICES.md)** - Executive summary
-4. **[API Reference](docs/api/README.md)** - Complete API reference
-
-### Getting Started (5 minutes)
-- **[Getting Started Tutorial](docs/guides/getting-started-tutorial.md)** - Quick start guide
-- **[Mock Time Guide](tests/MOCK_TIME_GUIDE.md)** - Mock time usage guide
-- **[Test Templates](tests/templates/README.md)** - Ready-to-use test templates
-
-### Architecture (20% effort for 80% understanding)
-- **[Architecture Overview](docs/architecture-overview.md)** - High-level architecture
-- **[Security Architecture](docs/security-architecture.md)** - Security design
-- **[Performance Monitoring](docs/performance-monitoring.md)** - Monitoring design
-
-## 🏗️ Test Architecture
-
-### Test Organization
 ```
 tests/
-├── fixtures/           # Test infrastructure and utilities
-├── core/              # Unit tests for core functionality
-├── integration/       # Integration tests
-├── performance/       # Performance and benchmark tests
-├── security/          # Security-focused tests
-├── templates/         # Test templates and examples
-└── docs/             # Test documentation and guides
+├── mod.rs                     # target `mod`: core, integration, performance, fixtures, helpers, examples, legacy
+├── core/                      # unit tests for config, containers, environment, limits, policies, runtime, ...
+├── integration/               # commands, containers, file operations, performance, scenarios, security
+├── performance/               # benchmarks, stress, memory
+├── fixtures/                  # TestEnvironments, TestEnvironmentBuilder, TestConfigs, TestPolicies, mock_time
+├── templates/                 # unit, integration, performance, security, error-handling templates
+├── legacy/                    # bdd_tests.rs (migration in progress)
+└── *_test.rs, eighty_twenty_test_suite.rs, mock_time.rs, validator_test.rs   # standalone targets
 ```
 
-### Test Types
-- **Unit Tests**: Fast, isolated, test single functions/classes (<10ms each)
-- **Integration Tests**: Test component interactions (<100ms each)
-- **Performance Tests**: Test performance characteristics (<1s each)
-- **Security Tests**: Test security policies and enforcement
-- **Error Handling Tests**: Test error scenarios and recovery
+Shared fixtures are compiled into the `mod` target through `tests/mod.rs` (`pub mod fixtures;`), so tests inside
+that target import them as `use crate::fixtures::{TestEnvironments, ...}` (see `tests/core/environment.rs`).
+They are not part of the published `clnrm` crate. `tests/README.md`, `tests/MOCK_TIME_GUIDE.md`, and
+`tests/CORE_TEAM_TEST_BEST_PRACTICES.md` document the fixtures and conventions.
 
-### Test Quality Standards
-- **Speed**: 100% of tests meet speed targets
-- **Reliability**: 99%+ test pass rate
-- **Coverage**: 90%+ coverage for unit tests
-- **Maintainability**: Tests are easy to understand and modify
-
-## 🛠️ Test Infrastructure Usage
-
-### Test Fixtures
-```rust
-use clnrm::tests::fixtures::*;
-
-// Preset configurations
-let env = TestEnvironments::unit_test().await?;
-let config = TestConfigs::performance_test();
-let policy = TestPolicies::strict();
-
-// Custom configurations
-let custom_env = TestEnvironmentBuilder::new()
-    .container_startup_timeout(Duration::from_millis(100))
-    .max_concurrent_containers(5)
-    .build()
-    .await?;
-```
-
-### Mock Time System
-```rust
-use clnrm::tests::fixtures::MockTimeTestContext;
-
-let context = MockTimeTestContext::new();
-context.advance(Duration::from_secs(10)); // Instant in tests
-let elapsed = context.elapsed();
-```
-
-### Conditional Sleep
-```rust
-use clnrm::conditional_sleep;
-
-conditional_sleep(Duration::from_secs(10)).await; // Instant in tests
-```
-
-## 📝 Test Writing Examples
-
-### Unit Test Template
-```rust
-#[tokio::test]
-async fn test_environment_creation() -> Result<(), CleanroomError> {
-    // Arrange: Set up test data and environment
-    let environment = TestEnvironments::unit_test().await?;
-    let expected_result = "expected_value";
-    
-    // Act: Execute the code under test
-    let actual_result = environment
-        .execute_test("test", || {
-            Ok::<String, CleanroomError>(expected_result.to_string())
-        })
-        .await?;
-    
-    // Assert: Verify the results
-    assert_eq!(actual_result, expected_result);
-    
-    // Cleanup: Ensure proper cleanup
-    environment.cleanup().await?;
-    
-    Ok(())
-}
-```
-
-### Integration Test Template
-```rust
-#[tokio::test]
-async fn test_container_integration() -> Result<(), CleanroomError> {
-    // Arrange: Set up integration test environment
-    let environment = TestEnvironments::integration_test().await?;
-    let container = TestContainers::postgres();
-    
-    // Act: Test component interaction
-    environment.register_container("postgres".to_string(), "container_id".to_string()).await?;
-    let is_registered = environment.is_container_registered("postgres").await;
-    
-    // Assert: Verify integration behavior
-    assert!(is_registered);
-    assert!(environment.get_container_count().await >= 1);
-    
-    // Cleanup
-    environment.cleanup().await?;
-    
-    Ok(())
-}
-```
-
-### Performance Test Template
-```rust
-#[tokio::test]
-async fn test_performance_benchmark() -> Result<(), CleanroomError> {
-    // Arrange: Set up performance test environment
-    let environment = TestEnvironments::performance_test().await?;
-    let start_time = Instant::now();
-    
-    // Act: Execute performance-critical operation
-    let result = environment
-        .execute_test("performance_test", || {
-            Ok::<String, CleanroomError>("performance_result".to_string())
-        })
-        .await?;
-    
-    // Assert: Verify performance requirements
-    let duration = start_time.elapsed();
-    TestAssertions::assert_duration_less_than(duration, Duration::from_millis(100));
-    assert_eq!(result, "performance_result");
-    
-    // Cleanup
-    environment.cleanup().await?;
-    
-    Ok(())
-}
-```
-
-## 🔧 Configuration
-
-### Essential Configuration (80% of users only need this)
-```rust
-// Security - 80% of security use cases
-config.security_policy.enable_network_isolation = true;
-config.security_policy.enable_filesystem_isolation = true;
-config.security_policy.security_level = SecurityLevel::Standard;
-
-// Resources - 80% of resource management
-config.resource_limits.max_container_count = 10;
-config.resource_limits.max_test_execution_time = Duration::from_secs(300);
-
-// Performance - 80% of performance optimization
-config.enable_deterministic_execution = true;
-config.deterministic_seed = Some(42);
-```
-
-### Policy Configuration (80% of policy use cases)
-```rust
-// Security policy - 80% of users only need this
-let policy = Policy::with_security_level(SecurityLevel::Standard)
-    .with_network_isolation(true)
-    .with_filesystem_isolation(true);
-
-// Resource policy - 80% of users only need this
-let resource_policy = ResourcePolicy {
-    max_memory_mb: 1024,
-    max_cpu_percent: 80,
-    max_disk_mb: 2048,
-    ..Default::default()
-};
-```
-
-## 📊 Status (Current as of 2025-01-27)
-
-### ✅ Production Ready (80% of functionality)
-- Core `run()` and `run_with_policy()` functions
-- Scenario DSL for multi-step testing
-- Policy configuration and validation
-- Testcontainers integration (Docker)
-- Deterministic execution with seeded randomness
-- Configuration management (TOML, environment variables)
-- Container lifecycle management
-- **World-class test infrastructure** with 100-1000x performance improvements
-- **Comprehensive test suite** with <30 second execution time
-- **Mock time system** for deterministic testing
-- **Test fixtures and templates** for consistent test writing
-
-### ⚠️ In Development (20% of functionality)
-- Container command execution (currently returns mock results)
-- PostgreSQL SQL execution (currently returns mock results)
-- Redis command execution (currently returns mock results)
-- Resource monitoring (configuration works, live metrics in progress)
-- Coverage tracking (basic line coverage, advanced features planned)
-- Snapshot testing (capture/validate works, diffing in progress)
-
-### 🚧 Planned Features (Future 20%)
-- Podman backend support
-- Kubernetes backend support
-- Real-time Docker API resource monitoring
-- Visual snapshot diffing
-- Advanced coverage analysis
-
-## 🎯 Validation Results
-
-| Component | Status | Validation |
-|-----------|--------|------------|
-| **Test Performance** | ✅ Excellent | 100-1000x faster execution |
-| **Test Reliability** | ✅ Excellent | 99%+ pass rate, no flaky tests |
-| **Test Coverage** | ✅ Good | 90%+ coverage for unit tests |
-| **Test Maintainability** | ✅ Excellent | Comprehensive fixtures and templates |
-| **Docker Integration** | ✅ Operational | 92% pass rate |
-| **Testcontainers v0.25** | ✅ Active | Real containers |
-| **Test Infrastructure** | ✅ Complete | 15+ test files, comprehensive suite |
-| **Production Readiness** | ✅ Approved | Comprehensive validation |
-
-## 🚨 Troubleshooting
-
-### Common Issues (80% of problems)
-
-#### Test Performance Issues (Most common)
 ```bash
-# Check test execution time
-cargo test --release -- --nocapture | grep "test result"
-
-# Run specific test categories
-cargo test --test core
-cargo test --test integration
-cargo test --test performance
-
-# Generate coverage report
-cargo tarpaulin --out Html --output-dir coverage/
+$ cargo test --all-features                      # everything
+$ cargo test --test mod --all-features           # core + integration + performance modules
+$ cargo test --test integration_tests            # standalone integration target
+$ ./run_fast_tests.sh                            # sets SKIP_SLOW_TESTS=1 SKIP_DOCKER_TESTS=1
 ```
 
-#### Docker Issues (Common)
-```bash
-# Check Docker status
-docker --version && docker ps
+## Task aliases and CI
 
-# Restart Docker
-sudo systemctl restart docker
+`Makefile.toml` defines `cargo-make` tasks; the main ones are `build`, `fmt`, `lint`, `test`, `test-unit`,
+`test-integration`, `test-doc`, `test-containers-all`, `test-coverage` (tarpaulin), `bench-all`, `docs-build`,
+`audit-all`, `ci` (`fmt-check`, `lint`, `test`, `audit-all`, `docs-test`), and `ci-containers`.
+`.github/workflows/ci.yml` runs on pushes to `master` and `develop` and on pull requests to `master`, with jobs
+`check` (fmt, clippy with `-D warnings`, doc), `build`, `test` (lib, integration targets, doc tests, examples),
+`coverage` (`cargo llvm-cov`), `security` (`cargo audit`, `cargo deny`), `benchmark`, `dependency-review`, and
+`ci-success`. `nightly.yml` and `release.yml` sit beside it; `.github/dependabot.yml` is configured.
 
-# Clean stuck containers
-docker container prune -f
-```
+## Documentation
 
-#### Test Issues (Less common)
-```bash
-# Run tests with output
-cargo test -- --nocapture
+- `docs/README.md` indexes the set; `docs/architecture-overview.md`, `docs/container-lifecycle.md`,
+  `docs/test-execution-flow.md`, `docs/security-architecture.md`, and `docs/performance-monitoring.md` cover the
+  core architecture; `docs/error-architecture.md`, `docs/error-flow-diagrams.md`, and `docs/error-examples.md`
+  cover the error system.
+- `docs/api/README.md` plus `configuration-reference.md`, `type-system.md`, `module-reference.md`, and
+  `error-catalog.md` describe the public API.
+- `docs/guides/getting-started-tutorial.md`, `best-practices.md`, `testing-strategy.md`, `migration-guide.md`.
+- `docs/development/` (setup, benchmarking, release process, checklist) and `docs/operations/` (production
+  runbook, monitoring, performance tuning, disaster recovery, troubleshooting).
+- `docs/adr/` holds ADR-001 through ADR-006 (backend abstraction, singleton containers, deterministic execution,
+  error hierarchy, security isolation, resource monitoring).
+- `docs/TEST_BEST_PRACTICES.md`, `docs/TEST_QUALITY_ASSURANCE.md`, `docs/CORE_TEAM_TEST_PRACTICES.md`.
+- `docs/archive/` keeps earlier validation and swarm reports (Docker validation, production readiness, mock
+  detection, and similar); treat them as historical records rather than current measurements.
+- `docs/ggen-test-harness-spec.md`, `docs/ggen-test-strategy.md`, `docs/jira/`, and `FORWARD_DEPLOYMENT.md`
+  record the project's tie-in to the ggen ecosystem and the author's forward-deployment portfolio.
+- `examples/README.md` lists the example programs; several are kept as `*.rs.disabled` and are not compiled.
+- `CHANGELOG.md` tracks `0.2.0` (2025-10-14) and an Unreleased section; `CONTRIBUTING.md` has the contribution
+  process.
 
-# Debug with backtrace
-RUST_BACKTRACE=1 cargo test
+## Repository status
 
-# Run specific test
-cargo test test_name
-```
+| Item | Value | How it was derived |
+|------|-------|--------------------|
+| As-of commit | `d221746` (`d221746b81da123beb367922c348edfa6b883dbc`) | `git rev-parse HEAD` |
+| Branch | `master` | task brief; CI triggers on `master` and `develop` |
+| Primary language | Rust (`.rs`, 50628 lines; next is `.toml` at 1435) | `git ls-files '*.rs' \| xargs wc -l`, `git ls-files '*.toml' \| xargs wc -l` |
+| Active source lines | 50628 lines of `.rs` across 145 files (`src/` 30884, `tests/` 12742) | `git ls-files '*.rs' \| xargs wc -l`, `git ls-files '*.rs' \| wc -l` |
+| Markdown docs | 121 `.md` files | `git ls-files '*.md' \| wc -l` |
+| Last commit | 2026-12-05T22:03:50-08:00, "chore: preserve in-flight work (sweep 2026-12-05)" | `git log -1 --format=%cI`, `git log -1 --format=%s` |
+| README last changed | 2025-10-14 | `git log -1 --format=%cI -- README.md` |
+| Status | active | HEAD landed 3 days before the 2026-12-08 as-of date; prior commit `973ac23` is dated 2026-11-16 |
 
-## 🤝 Contributing
-
-### Contribution Types (80% of contributions)
-1. **Test Improvements** - Add or improve tests
-2. **Bug Fixes** - Fix existing issues
-3. **Documentation** - Improve documentation
-4. **Performance** - Optimize performance
-
-### Quick Contribution (80% of contributions follow this)
-```bash
-# Fork and clone
-git clone https://github.com/yourusername/ggen.git
-cd ggen/cleanroom
-
-# Create feature branch
-git checkout -b feature/my-feature
-
-# Make changes and test
-cargo test && cargo clippy
-
-# Commit and push
-git add .
-git commit -m "Add my feature"
-git push origin feature/my-feature
-```
-
-### Test Contribution Guidelines
-- Follow the [Test Best Practices](docs/TEST_BEST_PRACTICES.md)
-- Use the provided [Test Templates](tests/templates/)
-- Ensure tests meet performance targets (<100ms for unit tests)
-- Use test fixtures and mock time system
-- Follow AAA pattern (Arrange, Act, Assert)
-
-## 📚 Resources
-
-### Documentation (80% of reading)
-- **[Test Best Practices](docs/TEST_BEST_PRACTICES.md)** - Comprehensive test writing guide
-- **[Test Quality Assurance](docs/TEST_QUALITY_ASSURANCE.md)** - Quality standards and processes
-- **[Core Team Test Practices](docs/CORE_TEAM_TEST_PRACTICES.md)** - Executive summary
-- **[API Reference](docs/api/README.md)** - Complete API reference
-- **[Mock Time Guide](tests/MOCK_TIME_GUIDE.md)** - Mock time usage guide
-
-### Community (80% of support)
-- **GitHub Issues** - Report bugs and request features
-- **GitHub Discussions** - Ask questions and discuss ideas
-- **Discord** - Real-time community chat
-
-### Tools (80% of development)
-- **cargo test** - Run optimized test suite
-- **cargo clippy** - Lint code
-- **cargo fmt** - Format code
-- **cargo doc** - Generate documentation
-- **cargo tarpaulin** - Generate coverage reports
-
-## 🎉 Key Achievements
-
-### Test Performance Excellence
-- **100-1000x faster** test execution through comprehensive mocking
-- **<30 second** total test suite execution time
-- **<100ms** individual test execution time
-- **Deterministic** results with no flaky tests
-
-### Test Infrastructure Excellence
-- **Comprehensive test fixtures** for consistent test setup
-- **Mock time system** for deterministic time-dependent testing
-- **Test templates** for consistent test writing
-- **Quality assurance processes** for continuous improvement
-
-### Production Readiness
-- **World-class test practices** implemented
-- **Comprehensive documentation** and guides
-- **Quality metrics and monitoring** in place
-- **Continuous improvement** processes established
-
----
-
-*This README follows 80/20 principles: 80% of what you need to know in 20% of the documentation complexity. For advanced topics, see the detailed guides.*
-
-**The Cleanroom Testing Framework now provides world-class test practices that ensure exceptional performance, high reliability, easy maintenance, and comprehensive coverage. These practices are designed to scale with your team and evolve with your codebase for long-term success!** 🎉
+The history is short (38 commits, first dated 2025-10-13, `git log --format=%cI | tail -1`), and the two most
+recent commits are "preserve" snapshots rather than feature work, so recent activity is maintenance sweeps and
+dependency updates (`git log -5 --format='%h %cI %s'`).
